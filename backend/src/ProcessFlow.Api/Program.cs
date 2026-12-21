@@ -1,15 +1,27 @@
-using Microsoft.EntityFrameworkCore; using ProcessFlow.Application; using ProcessFlow.Domain; using ProcessFlow.Infrastructure;
-var builder=WebApplication.CreateBuilder(args);
-builder.Services.AddDbContext<ProcessDbContext>(o=>o.UseSqlite(builder.Configuration.GetConnectionString("ProcessDb")??"Data Source=processflow.db"));
-builder.Services.AddScoped<IProcessRepository,EfProcessRepository>(); builder.Services.AddScoped<ProcessCommands>(); builder.Services.AddCors(o=>o.AddDefaultPolicy(p=>p.WithOrigins("http://localhost:5173").AllowAnyHeader().AllowAnyMethod())); builder.Services.AddOpenApi();
-var app=builder.Build(); app.UseCors(); if(app.Environment.IsDevelopment()) app.MapOpenApi();
-app.MapGet("/health",()=>Results.Ok(new {status="healthy",service="process-flow-api"}));
-var api=app.MapGroup("/api/processes").WithTags("Processes");
-api.MapGet("/",async (ProcessCommands c,CancellationToken ct)=>Results.Ok(await c.List(ct)));
-api.MapGet("/{id:guid}",async (Guid id,ProcessCommands c,CancellationToken ct)=>{var p=await c.Get(id,ct);return p is null?Results.NotFound():Results.Ok(p);});
-api.MapPost("/",async (CreateProcessCommand command,ProcessCommands c,CancellationToken ct)=>{try{return Results.Created($"/api/processes",await c.Create(command,ct));}catch(DomainException e){return Results.ValidationProblem(new Dictionary<string,string[]>{{"name",[e.Message]}});}});
-api.MapPut("/{id:guid}/name",async (Guid id,RenameBody body,ProcessCommands c,CancellationToken ct)=>{try{var p=await c.Rename(new(id,body.Name),ct);return p is null?Results.NotFound():Results.Ok(p);}catch(DomainException e){return Results.ValidationProblem(new Dictionary<string,string[]>{{"name",[e.Message]}});}});
-api.MapPut("/{id:guid}/graph",async (Guid id,SaveGraphBody body,ProcessCommands c,CancellationToken ct)=>{try{var p=await c.SaveGraph(new(id,body.Nodes,body.Transitions),ct);return p is null?Results.NotFound():Results.Ok(p);}catch(DomainException e){return Results.ValidationProblem(new Dictionary<string,string[]>{{"graph",[e.Message]}});}});
-using(var scope=app.Services.CreateScope()) await scope.ServiceProvider.GetRequiredService<ProcessDbContext>().Database.EnsureCreatedAsync();
+using Microsoft.EntityFrameworkCore;
+using ProcessFlow.Api.Endpoints;
+using ProcessFlow.Application;
+using ProcessFlow.Infrastructure;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddDbContext<ProcessDbContext>(options =>
+    options.UseSqlite(builder.Configuration.GetConnectionString("ProcessDb") ?? "Data Source=processflow.db"));
+builder.Services.AddScoped<IProcessRepository, EfProcessRepository>();
+builder.Services.AddScoped<IProcessUserRepository, EfProcessUserRepository>();
+builder.Services.AddScoped<ProcessCommands>();
+builder.Services.AddScoped<UserManagement>();
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? ["http://localhost:5173"];
+builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
+    policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod()));
+builder.Services.AddOpenApi();
+
+var app = builder.Build();
+app.UseCors();
+if (app.Environment.IsDevelopment()) app.MapOpenApi();
+app.MapGet("/health", () => Results.Ok(new { status = "healthy", service = "process-flow-api" }));
+app.MapProcessEndpoints();
+
+using (var scope = app.Services.CreateScope())
+    await scope.ServiceProvider.GetRequiredService<ProcessDbContext>().Database.EnsureCreatedAsync();
+
 app.Run();
-record RenameBody(string Name); record SaveGraphBody(IReadOnlyList<ProcessNode> Nodes,IReadOnlyList<ProcessTransition> Transitions);
